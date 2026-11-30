@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as LocalSession from 'telegraf-session-local';
-import { Telegraf, Context } from 'telegraf';
+import { Telegraf, Context, Markup } from 'telegraf';
 import { UserService } from '../user/user.service';
 import { TaskService } from '../task/task.service';
 import * as bcrypt from 'bcrypt';
@@ -41,7 +41,7 @@ export class TelegramService implements OnModuleInit {
     this.bot.command('cancel', (ctx) => {
       this.handleCancel(ctx);
     });
-
+    this.bot.on('callback_query', (ctx) => this.handleCallBackQuery(ctx));
     this.bot.on('text', (ctx) => this.handleTextSteps(ctx));
     this.bot.launch();
   }
@@ -54,6 +54,28 @@ export class TelegramService implements OnModuleInit {
         '/tasks - Мои задачи\n' +
         '/create - Создать задачу',
     );
+  }
+
+  private async handleCallBackQuery(ctx: MyContext) {
+    const data = (ctx.callbackQuery as any)?.data;
+
+    if (!data) return;
+
+    if (data.startsWith('delete_')) {
+      const taskId = parseInt(data.replace('delete_', ''), 10);
+
+      const chatId = ctx.chat?.id.toString();
+      const user = await this.userService.findByTelegramChatId(chatId!);
+
+      if (!user) {
+        return ctx.answerCbQuery('Вы не авторизованы');
+      }
+
+      await this.taskService.deleteTask(taskId, user.id!);
+
+      await ctx.answerCbQuery('Задача удалена');
+      await ctx.deleteMessage();
+    }
   }
 
   private async handleGetTasks(ctx) {
@@ -73,17 +95,22 @@ export class TelegramService implements OnModuleInit {
         return ctx.reply('У вас пока нет задач. Создайте первую: /create');
       }
 
-      const taskList = tasks
-        .map(
-          (task, i) =>
-            `<b>${i + 1}. ${task.title}</b>\n` +
-            `📝 ${task.description || 'Без описания'}\n` +
-            `📅 ${task.date || 'Без даты'} ⏰ ${task.time || 'Без времени'}`,
-        )
-        .join('\n➖➖➖➖➖➖➖➖\n');
-      return ctx.reply(`📋 <b>Ваши задачи:</b>\n\n${taskList}`, {
-        parse_mode: 'HTML',
-      });
+      for (const task of tasks) {
+        const text =
+          `<b>${task.title}</b>\n` +
+          `📝 ${task.description || 'Без описания'}\n` +
+          `📅 ${task.date || 'Без даты'} ⏰ ${task.time || 'Без времени'}`;
+
+        await ctx.reply(text, {
+          parse_mode: 'HTML',
+          ...Markup.inlineKeyboard([
+            [
+              Markup.button.callback('✏️ Редактировать', `edit_${task.id}`),
+              Markup.button.callback('🗑 Удалить', `delete_${task.id}`),
+            ],
+          ]),
+        });
+      }
     } catch (error) {
       this.logger.error(error);
     }
